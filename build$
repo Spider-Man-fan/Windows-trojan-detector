@@ -1,0 +1,287 @@
+
+"""
+WinTrojanDetector
+Defensive Windows file scanner.
+Does not execute, delete, quarantine, or upload files.
+"""
+
+import os
+import hashlib
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from pathlib import Path
+from datetime import datetime
+
+APP_NAME = "WinTrojanDetector"
+
+SUSPICIOUS_EXTENSIONS = {
+    ".scr", ".pif", ".js", ".jse", ".vbs",
+    ".vbe", ".hta", ".wsf", ".ps1", ".bat",
+    ".cmd"
+}
+
+RISKY_NAMES = (
+    "stealer", "keylog", "payload",
+    "injector", "trojan", "malware"
+)
+
+
+def calculate_hash(path):
+    sha = hashlib.sha256()
+
+    with open(path, "rb") as file:
+        for chunk in iter(lambda: file.read(65536), b""):
+            sha.update(chunk)
+
+    return sha.hexdigest()
+
+
+def scan_file(path):
+    findings = []
+
+    try:
+        if path.stat().st_size > 200 * 1024 * 1024:
+            return "SKIPPED", "File exceeds 200 MB limit"
+
+        extension = path.suffix.lower()
+        filename = path.name.lower()
+
+        if extension in SUSPICIOUS_EXTENSIONS:
+            findings.append("Script-like file extension")
+
+        if any(word in filename for word in RISKY_NAMES):
+            findings.append("Suspicious filename keyword")
+
+        if len(filename.split(".")) >= 3:
+            findings.append("Multiple file extensions")
+
+        digest = calculate_hash(path)
+
+        if findings:
+            return "REVIEW", "; ".join(findings) + f" | SHA256: {digest}"
+
+        return "CLEAN CHECK", f"No basic warning indicators | SHA256: {digest}"
+
+    except Exception as error:
+        return "ERROR", str(error)
+
+
+class TrojanDetector(tk.Tk):
+
+    def __init__(self):
+        super().__init__()
+
+        self.title("WinTrojanDetector")
+        self.geometry("950x600")
+        self.minsize(750, 450)
+
+        self.folder = tk.StringVar(
+            value=str(Path.home() / "Downloads")
+        )
+
+        self.status = tk.StringVar(value="Ready")
+
+        self.create_interface()
+
+    def create_interface(self):
+
+        header = ttk.Frame(self, padding=15)
+        header.pack(fill="x")
+
+        ttk.Label(
+            header,
+            text="WinTrojanDetector",
+            font=("Segoe UI", 23, "bold")
+        ).pack(anchor="w")
+
+        ttk.Label(
+            header,
+            text="Windows Trojan Detection Laboratory"
+        ).pack(anchor="w")
+
+        controls = ttk.Frame(header)
+        controls.pack(fill="x", pady=15)
+
+        ttk.Entry(
+            controls,
+            textvariable=self.folder
+        ).pack(side="left", fill="x", expand=True)
+
+        ttk.Button(
+            controls,
+            text="Browse",
+            command=self.browse
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            controls,
+            text="SCAN FILES",
+            command=self.start_scan
+        ).pack(side="left")
+
+        ttk.Label(
+            header,
+            textvariable=self.status
+        ).pack(anchor="w")
+
+        main = ttk.Frame(self, padding=15)
+        main.pack(fill="both", expand=True)
+
+        columns = ("result", "filename", "details")
+
+        self.table = ttk.Treeview(
+            main,
+            columns=columns,
+            show="headings"
+        )
+
+        self.table.heading("result", text="STATUS")
+        self.table.heading("filename", text="FILE")
+        self.table.heading("details", text="SCAN INFORMATION")
+
+        self.table.column("result", width=130)
+        self.table.column("filename", width=260)
+        self.table.column("details", width=500)
+
+        scrollbar = ttk.Scrollbar(
+            main,
+            orient="vertical",
+            command=self.table.yview
+        )
+
+        self.table.configure(
+            yscrollcommand=scrollbar.set
+        )
+
+        self.table.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        footer = ttk.Frame(self, padding=15)
+        footer.pack(fill="x")
+
+        ttk.Button(
+            footer,
+            text="EXPORT REPORT",
+            command=self.export_report
+        ).pack(side="left")
+
+        ttk.Label(
+            footer,
+            text="Non-destructive local scanning"
+        ).pack(side="right")
+
+    def browse(self):
+
+        selected = filedialog.askdirectory()
+
+        if selected:
+            self.folder.set(selected)
+
+    def start_scan(self):
+
+        folder = Path(self.folder.get())
+
+        if not folder.is_dir():
+            messagebox.showerror(
+                "Error",
+                "Please select a valid folder."
+            )
+            return
+
+        self.table.delete(*self.table.get_children())
+
+        self.status.set("Scanning files...")
+
+        threading.Thread(
+            target=self.scan_folder,
+            args=(folder,),
+            daemon=True
+        ).start()
+
+    def scan_folder(self, folder):
+
+        count = 0
+
+        for current, dirs, files in os.walk(folder):
+
+            dirs[:] = [
+                d for d in dirs
+                if d.lower() not in {
+                    "windows",
+                    "$recycle.bin",
+                    "system volume information"
+                }
+            ]
+
+            for filename in files:
+
+                path = Path(current) / filename
+
+                result, details = scan_file(path)
+
+                self.after(
+                    0,
+                    self.add_result,
+                    result,
+                    filename,
+                    details
+                )
+
+                count += 1
+
+        self.after(
+            0,
+            self.finish_scan,
+            count
+        )
+
+    def add_result(self, result, filename, details):
+
+        self.table.insert(
+            "",
+            "end",
+            values=(result, filename, details)
+        )
+
+    def finish_scan(self, count):
+
+        self.status.set(
+            f"Scan complete: {count} files checked."
+        )
+
+    def export_report(self):
+
+        destination = filedialog.asksaveasfilename(
+            defaultextension=".txt",
+            filetypes=[("Text files", "*.txt")]
+        )
+
+        if not destination:
+            return
+
+        lines = [
+            "WinTrojanDetector Scan Report",
+            str(datetime.now()),
+            ""
+        ]
+
+        for item in self.table.get_children():
+
+            values = self.table.item(item, "values")
+
+            lines.append(" | ".join(values))
+
+        with open(destination, "w", encoding="utf-8") as file:
+            file.write("\n".join(lines))
+
+        messagebox.showinfo(
+            "Success",
+            "Report exported successfully!"
+        )
+
+
+if __name__ == "__main__":
+
+    app = TrojanDetector()
+    app.mainloop()
